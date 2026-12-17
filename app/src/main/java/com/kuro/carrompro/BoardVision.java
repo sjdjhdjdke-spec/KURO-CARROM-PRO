@@ -145,7 +145,7 @@ public final class BoardVision {
             for(int y=top;y<bottom;y+=2)for(int x=left;x<right;x+=2){
                 int c=px[y*w+x],r=Color.red(c),g=Color.green(c),b=Color.blue(c);
                 if(r>185 && g>45 && g<190 && b<90 && r>g*1.15f &&
-                        Math.hypot(x-sx,y-sy)>8 && Math.hypot(x-sx,y-sy)<Math.min(w,h)*0.42){
+                        Math.hypot(x-sx,y-sy)>8 && Math.hypot(x-sx,y-sy)<Math.min(w,h)*0.24){
                     ax+=x;ay+=y;n++;
                 }
             }
