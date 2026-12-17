@@ -99,7 +99,7 @@ public final class BoardVision {
             for(int x=Math.max(0,(int)(out.board.left*w/sw));x<Math.min(w,(int)(out.board.right*w/sw));x++){
                 int c=px[y*w+x],r=Color.red(c),g=Color.green(c),b=Color.blue(c);
                 int hi=Math.max(r,Math.max(g,b)),lo=Math.min(r,Math.min(g,b));
-                boolean white= r>155 && g>145 && b>130 && hi-lo<95;
+                boolean white= r>165 && g>155 && b>145 && hi-lo<48;
                 boolean black= r<105 && g<115 && b<125 && hi-lo<65;
                 boolean red= r>145 && r>g*1.35f && r>b*1.25f;
                 coinMask[y*w+x]=white||black||red;
@@ -193,8 +193,10 @@ public final class BoardVision {
             Component c=new Component(i%w,i/w);
             while(head<tail){
                 int at=queue[head++],x=at%w,y=at/w;c.add(x,y);
-                int[] ns={x>0?at-1:-1,x+1<w?at+1:-1,y>0?at-w:-1,y+1<h?at+w:-1};
-                for(int n:ns)if(n>=0&&mask[n]&&!seen[n]){seen[n]=true;queue[tail++]=n;}
+                if(x>0 && mask[at-1] && !seen[at-1]){seen[at-1]=true;queue[tail++]=at-1;}
+                if(x+1<w && mask[at+1] && !seen[at+1]){seen[at+1]=true;queue[tail++]=at+1;}
+                if(y>0 && mask[at-w] && !seen[at-w]){seen[at-w]=true;queue[tail++]=at-w;}
+                if(y+1<h && mask[at+w] && !seen[at+w]){seen[at+w]=true;queue[tail++]=at+w;}
             }
             if(c.count>=min&&c.count<=max)out.add(c);
         }
