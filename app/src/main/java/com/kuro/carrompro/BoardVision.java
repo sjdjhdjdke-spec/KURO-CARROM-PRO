@@ -1,0 +1,203 @@
+package com.kuro.carrompro;
+
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.PointF;
+import android.graphics.RectF;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Lightweight, dependency-free first-pass detector for Carrom Pool frames.
+ * Coordinates returned by this class are in source-bitmap pixels.
+ *
+ * This is a calibration/prototype detector, not a trained ML model. It uses
+ * pocket-sized dark components and coin-colour components. Actual gameplay
+ * validation and threshold tuning are still required.
+ */
+public final class BoardVision {
+    public static final int WHITE = 0, BLACK = 1, QUEEN = 2, UNKNOWN = 3;
+
+    public static final class Coin {
+        public final PointF center;
+        public final float radius;
+        public final int type;
+        Coin(float x, float y, float r, int t) {
+            center = new PointF(x, y); radius = r; type = t;
+        }
+    }
+
+    public static final class Result {
+        public boolean boardFound;
+        public RectF board = new RectF();
+        public final List<PointF> pockets = new ArrayList<>();
+        public final List<Coin> coins = new ArrayList<>();
+        public PointF striker;
+        public PointF aimTip;
+        public boolean aiming;
+        public float aimAngle;
+    }
+
+    private static final class Component {
+        float sx, sy;
+        int count, minX, minY, maxX, maxY;
+        Component(int x, int y) {
+            sx=x; sy=y; count=1; minX=maxX=x; minY=maxY=y;
+        }
+        void add(int x,int y) {
+            sx+=x; sy+=y; count++;
+            if(x<minX)minX=x; if(x>maxX)maxX=x;
+            if(y<minY)minY=y; if(y>maxY)maxY=y;
+        }
+        float cx(){return sx/count;} float cy(){return sy/count;}
+        float radius(){return (maxX-minX+maxY-minY)*0.25f;}
+    }
+
+    public Result detect(Bitmap source) {
+        Result out = new Result();
+        if (source == null || source.isRecycled()) return out;
+        int sw=source.getWidth(), sh=source.getHeight();
+        if(sw<100 || sh<100)return out;
+
+        // Bound CPU/memory on entry-level devices. Process at <=360 px width.
+        int w=Math.min(360,sw);
+        int h=Math.max(1,Math.round(sh*(w/(float)sw)));
+        Bitmap small=Bitmap.createScaledBitmap(source,w,h,true);
+        int[] px=new int[w*h];
+        small.getPixels(px,0,w,0,0,w,h);
+        if(small!=source)small.recycle();
+
+        boolean[] dark=new boolean[w*h];
+        for(int i=0;i<px.length;i++){
+            int c=px[i], r=Color.red(c),g=Color.green(c),b=Color.blue(c);
+            int lum=(r*30+g*59+b*11)/100;
+            dark[i]=lum<42 && Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b))<45;
+        }
+        List<Component> darkBlobs=components(dark,w,h,120,2600);
+        List<Component> pockets=selectFourPockets(darkBlobs,w,h);
+        if(pockets.size()==4){
+            float minX=Float.MAX_VALUE,minY=Float.MAX_VALUE,maxX=0,maxY=0;
+            for(Component p:pockets){
+                float x=p.cx(),y=p.cy();
+                out.pockets.add(new PointF(x*sw/(float)w,y*sh/(float)h));
+                minX=Math.min(minX,x);maxX=Math.max(maxX,x);
+                minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+            }
+            // Pocket centres form a stable inner reference rectangle.
+            float padX=(maxX-minX)*0.035f,padY=(maxY-minY)*0.035f;
+            out.board.set((minX+padX)*sw/(float)w,(minY+padY)*sh/(float)h,
+                    (maxX-padX)*sw/(float)w,(maxY-padY)*sh/(float)h);
+            out.boardFound=out.board.width()>out.board.height()*0.65f;
+        }
+        if(!out.boardFound)return out;
+
+        // Color masks isolate individual pucks; component area filters reject
+        // text, board markings and small decorative details.
+        boolean[] coinMask=new boolean[w*h];
+        for(int y=Math.max(0,(int)(out.board.top*h/sh));y<Math.min(h,(int)(out.board.bottom*h/sh));y++){
+            for(int x=Math.max(0,(int)(out.board.left*w/sw));x<Math.min(w,(int)(out.board.right*w/sw));x++){
+                int c=px[y*w+x],r=Color.red(c),g=Color.green(c),b=Color.blue(c);
+                int hi=Math.max(r,Math.max(g,b)),lo=Math.min(r,Math.min(g,b));
+                boolean white= r>155 && g>145 && b>130 && hi-lo<95;
+                boolean black= r<105 && g<115 && b<125 && hi-lo<65;
+                boolean red= r>145 && r>g*1.35f && r>b*1.25f;
+                coinMask[y*w+x]=white||black||red;
+            }
+        }
+        List<Component> blobs=components(coinMask,w,h,18,650);
+        float scaleX=sw/(float)w,scaleY=sh/(float)h;
+        for(Component c:blobs){
+            float ratio=(c.maxX-c.minX+1f)/(c.maxY-c.minY+1f);
+            if(ratio<0.62f||ratio>1.6f)continue;
+            int cx=Math.max(0,Math.min(w-1,Math.round(c.cx())));
+            int cy=Math.max(0,Math.min(h-1,Math.round(c.cy())));
+            int color=px[cy*w+cx],r=Color.red(color),g=Color.green(color),b=Color.blue(color);
+            int type=(r>145&&r>g*1.35f&&r>b*1.25f)?QUEEN:
+                    (r<105&&g<115&&b<125?BLACK:WHITE);
+            Coin coin=new Coin(c.cx()*scaleX,c.cy()*scaleY,
+                    c.radius()*(scaleX+scaleY)*0.5f,type);
+            out.coins.add(coin);
+        }
+
+        // The striker is the brightest white puck in the player's lower launch
+        // lane. The lane can vary with orientation; this is a first-pass rule.
+        float best=-Float.MAX_VALUE;
+        for(Coin coin:out.coins){
+            if(coin.type!=WHITE)continue;
+            float nx=(coin.center.x-out.board.left)/Math.max(1f,out.board.width());
+            float ny=(coin.center.y-out.board.top)/Math.max(1f,out.board.height());
+            if(ny>0.70f && ny<1.08f && nx>0.12f && nx<0.88f){
+                float score=ny-Math.abs(nx-0.5f)*0.2f;
+                if(score>best){best=score;out.striker=coin.center;}
+            }
+        }
+
+        // Detect the game's visible orange/red aim arrow. If it is absent,
+        // aiming=false so the overlay can disappear rather than draw a guess.
+        if(out.striker!=null){
+            float sx=out.striker.x/scaleX, sy=out.striker.y/scaleY;
+            float ax=0,ay=0; int n=0;
+            int left=Math.max(0,(int)(out.board.left/scaleX));
+            int right=Math.min(w,(int)(out.board.right/scaleX));
+            int top=Math.max(0,(int)(out.board.top/scaleY));
+            int bottom=Math.min(h,(int)(out.board.bottom/scaleY));
+            for(int y=top;y<bottom;y+=2)for(int x=left;x<right;x+=2){
+                int c=px[y*w+x],r=Color.red(c),g=Color.green(c),b=Color.blue(c);
+                if(r>185 && g>45 && g<190 && b<90 && r>g*1.15f &&
+                        Math.hypot(x-sx,y-sy)>8 && Math.hypot(x-sx,y-sy)<Math.min(w,h)*0.42){
+                    ax+=x;ay+=y;n++;
+                }
+            }
+            if(n>=3){
+                float tx=ax/n,ty=ay/n;
+                // Average candidate pixels can be biased by the arrow body;
+                // smooth angle between frames in the service.
+                out.aimTip=new PointF(tx*scaleX,ty*scaleY);
+                out.aimAngle=(float)Math.atan2(ty-sy,tx-sx);
+                out.aiming=true;
+            }
+        }
+        return out;
+    }
+
+    private static List<Component> selectFourPockets(List<Component> all,int w,int h){
+        List<Component> result=new ArrayList<>();
+        if(all.size()<4)return result;
+        // Pick large near-circular components nearest the four board quadrants.
+        float[][] targets={{0.08f,0.28f},{0.92f,0.28f},{0.08f,0.72f},{0.92f,0.72f}};
+        boolean[] used=new boolean[all.size()];
+        for(float[] t:targets){
+            int best=-1;float cost=Float.MAX_VALUE;
+            for(int i=0;i<all.size();i++)if(!used[i]){
+                Component c=all.get(i);
+                float ratio=(c.maxX-c.minX+1f)/(c.maxY-c.minY+1f);
+                if(ratio<0.55f||ratio>1.8f)continue;
+                float dx=c.cx()/w-t[0],dy=c.cy()/h-t[1];
+                float d=dx*dx+dy*dy;
+                if(d<cost){cost=d;best=i;}
+            }
+            if(best>=0){used[best]=true;result.add(all.get(best));}
+        }
+        if(result.size()!=4)result.clear();
+        return result;
+    }
+
+    private static List<Component> components(boolean[] mask,int w,int h,int min,int max){
+        boolean[] seen=new boolean[mask.length];
+        int[] queue=new int[mask.length];
+        List<Component> out=new ArrayList<>();
+        for(int i=0;i<mask.length;i++){
+            if(!mask[i]||seen[i])continue;
+            int head=0,tail=0;queue[tail++]=i;seen[i]=true;
+            Component c=new Component(i%w,i/w);
+            while(head<tail){
+                int at=queue[head++],x=at%w,y=at/w;c.add(x,y);
+                int[] ns={x>0?at-1:-1,x+1<w?at+1:-1,y>0?at-w:-1,y+1<h?at+w:-1};
+                for(int n:ns)if(n>=0&&mask[n]&&!seen[n]){seen[n]=true;queue[tail++]=n;}
+            }
+            if(c.count>=min&&c.count<=max)out.add(c);
+        }
+        return out;
+    }
+}
