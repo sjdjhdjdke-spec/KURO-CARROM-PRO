@@ -23,8 +23,11 @@ public final class BoardVision {
         public final PointF center;
         public final float radius;
         public final int type;
-        Coin(float x, float y, float r, int t) {
+        /** Position normalized to the detected board rectangle (0..1). */
+        public final PointF boardPosition;
+        Coin(float x, float y, float r, int t, float nx, float ny) {
             center = new PointF(x, y); radius = r; type = t;
+            boardPosition = new PointF(nx, ny);
         }
     }
 
@@ -34,6 +37,10 @@ public final class BoardVision {
         public final List<PointF> pockets = new ArrayList<>();
         public final List<Coin> coins = new ArrayList<>();
         public PointF striker;
+        /** Striker position normalized against the detected board rectangle. */
+        public PointF strikerBoardPosition;
+        /** Best coin intersected by the detected aiming ray, if one is found. */
+        public Coin selectedCoin;
         public PointF aimTip;
         public boolean aiming;
         public float aimAngle;
@@ -115,8 +122,11 @@ public final class BoardVision {
             int color=px[cy*w+cx],r=Color.red(color),g=Color.green(color),b=Color.blue(color);
             int type=(r>145&&r>g*1.35f&&r>b*1.25f)?QUEEN:
                     (r<105&&g<115&&b<125?BLACK:WHITE);
-            Coin coin=new Coin(c.cx()*scaleX,c.cy()*scaleY,
-                    c.radius()*(scaleX+scaleY)*0.5f,type);
+            float screenX=c.cx()*scaleX, screenY=c.cy()*scaleY;
+            float boardX=(screenX-out.board.left)/Math.max(1f,out.board.width());
+            float boardY=(screenY-out.board.top)/Math.max(1f,out.board.height());
+            Coin coin=new Coin(screenX,screenY,
+                    c.radius()*(scaleX+scaleY)*0.5f,type,boardX,boardY);
             out.coins.add(coin);
         }
 
@@ -129,7 +139,7 @@ public final class BoardVision {
             float ny=(coin.center.y-out.board.top)/Math.max(1f,out.board.height());
             if(ny>0.70f && ny<1.08f && nx>0.12f && nx<0.88f){
                 float score=ny-Math.abs(nx-0.5f)*0.2f;
-                if(score>best){best=score;out.striker=coin.center;}
+                if(score>best){best=score;out.striker=coin.center;out.strikerBoardPosition=coin.boardPosition;}
             }
         }
 
@@ -153,9 +163,29 @@ public final class BoardVision {
                 float tx=ax/n,ty=ay/n;
                 // Average candidate pixels can be biased by the arrow body;
                 // smooth angle between frames in the service.
-                out.aimTip=new PointF(tx*scaleX,ty*scaleY);
                 out.aimAngle=(float)Math.atan2(ty-sy,tx-sx);
-                out.aiming=true;
+                // Extend the detected arrow direction to the board edge. This
+                // makes the overlay follow the live aim vector rather than
+                // reproducing only the short decorative arrow pixels.
+                float dx=(float)Math.cos(out.aimAngle),dy=(float)Math.sin(out.aimAngle);
+                float t=Float.MAX_VALUE;
+                if(dx>0)t=Math.min(t,(right-sx)/dx); else if(dx<0)t=Math.min(t,(left-sx)/dx);
+                if(dy>0)t=Math.min(t,(bottom-sy)/dy); else if(dy<0)t=Math.min(t,(top-sy)/dy);
+                if(t>0 && t<Float.MAX_VALUE){
+                    out.aimTip=new PointF((sx+dx*t)*scaleX,(sy+dy*t)*scaleY);
+                    float bestRay=Float.MAX_VALUE;
+                    for(Coin coin:out.coins){
+                        if(coin==null)continue;
+                        float vx=coin.center.x/scaleX-sx,vy=coin.center.y/scaleY-sy;
+                        float along=vx*dx+vy*dy;
+                        if(along<=0)continue;
+                        float perpendicular=Math.abs(vx*dy-vy*dx);
+                        if(perpendicular<coin.radius/Math.max(scaleX,scaleY)+5f && along<bestRay){
+                            bestRay=along;out.selectedCoin=coin;
+                        }
+                    }
+                    out.aiming=true;
+                }
             }
         }
         return out;
