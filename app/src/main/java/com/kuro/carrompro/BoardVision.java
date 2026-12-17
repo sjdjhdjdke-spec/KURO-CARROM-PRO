@@ -143,44 +143,46 @@ public final class BoardVision {
             }
         }
 
-        // Detect the game's visible orange/red aim arrow. If it is absent,
-        // aiming=false so the overlay can disappear rather than draw a guess.
+        // Detect bright dotted aim guide pixels by angular voting from striker.
         if(out.striker!=null){
             float sx=out.striker.x/scaleX, sy=out.striker.y/scaleY;
-            float ax=0,ay=0; int n=0;
             int left=Math.max(0,(int)(out.board.left/scaleX));
             int right=Math.min(w,(int)(out.board.right/scaleX));
             int top=Math.max(0,(int)(out.board.top/scaleY));
             int bottom=Math.min(h,(int)(out.board.bottom/scaleY));
-            for(int y=top;y<bottom;y+=2)for(int x=left;x<right;x+=2){
-                int c=px[y*w+x],r=Color.red(c),g=Color.green(c),b=Color.blue(c);
-                if(r>185 && g>45 && g<190 && b<90 && r>g*1.15f &&
-                        Math.hypot(x-sx,y-sy)>8 && Math.hypot(x-sx,y-sy)<Math.min(w,h)*0.24){
-                    ax+=x;ay+=y;n++;
+            final int bins=90;
+            int[] votes=new int[bins];
+            float maxRadius=Math.min(w,h)*0.34f;
+            for(int y=top;y<bottom;y++) for(int x=left;x<right;x++){
+                float dx=x-sx,dy=y-sy,dist=(float)Math.hypot(dx,dy);
+                if(dist<10f||dist>maxRadius)continue;
+                int color=px[y*w+x],r=Color.red(color),g=Color.green(color),b=Color.blue(color);
+                int hi=Math.max(r,Math.max(g,b)),lo=Math.min(r,Math.min(g,b));
+                if(hi>205&&hi-lo<38){
+                    float a=(float)Math.atan2(dy,dx);
+                    int bin=(int)((a+(float)Math.PI)*(bins/(2f*(float)Math.PI)));
+                    if(bin>=0&&bin<bins)votes[bin]++;
                 }
             }
-            if(n>=3){
-                float tx=ax/n,ty=ay/n;
-                // Average candidate pixels can be biased by the arrow body;
-                // smooth angle between frames in the service.
-                out.aimAngle=(float)Math.atan2(ty-sy,tx-sx);
-                // Extend the detected arrow direction to the board edge. This
-                // makes the overlay follow the live aim vector rather than
-                // reproducing only the short decorative arrow pixels.
-                float dx=(float)Math.cos(out.aimAngle),dy=(float)Math.sin(out.aimAngle);
-                float t=Float.MAX_VALUE;
-                if(dx>0)t=Math.min(t,(right-sx)/dx); else if(dx<0)t=Math.min(t,(left-sx)/dx);
-                if(dy>0)t=Math.min(t,(bottom-sy)/dy); else if(dy<0)t=Math.min(t,(top-sy)/dy);
-                if(t>0 && t<Float.MAX_VALUE){
+            int bestBin=-1,bestVotes=0;
+            for(int i=0;i<bins;i++){
+                int score=votes[i]+votes[(i+bins-1)%bins]+votes[(i+1)%bins];
+                if(score>bestVotes){bestVotes=score;bestBin=i;}
+            }
+            if(bestBin>=0&&bestVotes>=8){
+                float angle=((bestBin+0.5f)*(2f*(float)Math.PI/bins))-(float)Math.PI;
+                float dx=(float)Math.cos(angle),dy=(float)Math.sin(angle),t=Float.MAX_VALUE;
+                if(dx>0)t=Math.min(t,(right-sx)/dx);else if(dx<0)t=Math.min(t,(left-sx)/dx);
+                if(dy>0)t=Math.min(t,(bottom-sy)/dy);else if(dy<0)t=Math.min(t,(top-sy)/dy);
+                if(t>0&&t<Float.MAX_VALUE){
+                    out.aimAngle=angle;
                     out.aimTip=new PointF((sx+dx*t)*scaleX,(sy+dy*t)*scaleY);
                     float bestRay=Float.MAX_VALUE;
                     for(Coin coin:out.coins){
-                        if(coin==null)continue;
                         float vx=coin.center.x/scaleX-sx,vy=coin.center.y/scaleY-sy;
                         float along=vx*dx+vy*dy;
-                        if(along<=0)continue;
                         float perpendicular=Math.abs(vx*dy-vy*dx);
-                        if(perpendicular<coin.radius/Math.max(scaleX,scaleY)+5f && along<bestRay){
+                        if(along>0&&perpendicular<coin.radius/Math.max(scaleX,scaleY)+5f&&along<bestRay){
                             bestRay=along;out.selectedCoin=coin;
                         }
                     }
